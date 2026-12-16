@@ -1,18 +1,20 @@
 
 ; ============================================================
 ; SIQ OS - Stage 2 Bootloader
-; Day 2: A20 Gate Activation and Verification
+; Day 3: GDT and 32-bit Protected Mode
 ; Architecture: x86
-; Execution Mode: 16-bit Real Mode
 ; Load Address: 0x8000
 ; ============================================================
 
 [BITS 16]
 [ORG 0x8000]
 
+CODE_SEG equ 0x08
+DATA_SEG equ 0x10
+
 stage2_start:
 
-    ; Initialize CPU environment
+    ; Initialize real-mode environment
     cli
     xor ax, ax
     mov ds, ax
@@ -24,7 +26,7 @@ stage2_start:
     cld
 
     ; --------------------------------------------------------
-    ; STEP 1: Enable A20 using Fast A20 Gate (Port 0x92)
+    ; STEP 1: Enable A20
     ; --------------------------------------------------------
 
     in al, 0x92
@@ -32,40 +34,45 @@ stage2_start:
     and al, 11111110b
     out 0x92, al
 
-    ; --------------------------------------------------------
-    ; STEP 2: Verify A20 is enabled
-    ; --------------------------------------------------------
-
+    ; Verify A20
     call test_a20
-
     cmp al, 1
-    je a20_success
+    je a20_ok
 
-    ; A20 verification failed
     mov si, a20_error
     call print_string
-    jmp halt_system
+    jmp halt_real
 
-a20_success:
+a20_ok:
 
     ; --------------------------------------------------------
-    ; STEP 3: Display success messages
+    ; STEP 2: Display real-mode message
     ; --------------------------------------------------------
 
-    mov si, stage2_message
+    mov si, real_mode_message
     call print_string
 
-    mov si, a20_success_message
-    call print_string
+    ; --------------------------------------------------------
+    ; STEP 3: Load Global Descriptor Table
+    ; --------------------------------------------------------
 
-    mov si, ready_message
-    call print_string
+    cli
+    lgdt [gdt_descriptor]
 
-    jmp halt_system
+    ; --------------------------------------------------------
+    ; STEP 4: Enable Protected Mode
+    ; --------------------------------------------------------
+
+    mov eax, cr0
+    or eax, 1
+    mov cr0, eax
+
+    ; Far jump: reload CS and enter 32-bit code
+    jmp CODE_SEG:protected_mode_entry
 
 
 ; ============================================================
-; FUNCTION: test_a20
+; A20 VERIFICATION
 ; Returns AL = 1 if enabled, AL = 0 if disabled
 ; ============================================================
 
@@ -78,30 +85,25 @@ test_a20:
     push ds
     push es
 
-    ; Low memory address: 0x000500
     xor ax, ax
     mov ds, ax
 
-    ; High memory address: 0x100500
     mov ax, 0xFFFF
     mov es, ax
 
     mov si, 0x0500
     mov di, 0x0510
 
-    ; Save original memory values
     mov bl, [si]
     mov bh, [es:di]
 
-    ; Write different values to both locations
     mov byte [si], 0x00
     mov byte [es:di], 0xFF
 
-    ; If A20 is disabled, both addresses overlap
     cmp byte [si], 0x00
-    jne .a20_disabled
+    jne .disabled
 
-    ; Restore original memory values
+    ; Restore memory
     mov [es:di], bh
     mov [si], bl
 
@@ -113,9 +115,9 @@ test_a20:
     mov al, 1
     ret
 
-.a20_disabled:
+.disabled:
 
-    ; Restore original memory values
+    ; Restore memory
     mov [es:di], bh
     mov [si], bl
 
@@ -129,8 +131,8 @@ test_a20:
 
 
 ; ============================================================
-; FUNCTION: print_string
-; Input: DS:SI points to a null-terminated string
+; REAL-MODE PRINT FUNCTION
+; DS:SI = string address
 ; ============================================================
 
 print_string:
@@ -150,30 +152,118 @@ print_string:
 
 
 ; ============================================================
-; HALT SYSTEM
+; REAL-MODE HALT
 ; ============================================================
 
-halt_system:
+halt_real:
 
     cli
     hlt
-    jmp halt_system
+    jmp halt_real
+
+
+; ============================================================
+; GLOBAL DESCRIPTOR TABLE
+; ============================================================
+
+gdt_start:
+
+    ; Null descriptor
+    dq 0x0000000000000000
+
+    ; 32-bit Code Segment
+    dw 0xFFFF
+    dw 0x0000
+    db 0x00
+    db 10011010b
+    db 11001111b
+    db 0x00
+
+    ; 32-bit Data Segment
+    dw 0xFFFF
+    dw 0x0000
+    db 0x00
+    db 10010010b
+    db 11001111b
+    db 0x00
+
+gdt_end:
+
+
+; ============================================================
+; GDT DESCRIPTOR
+; ============================================================
+
+gdt_descriptor:
+
+    dw gdt_end - gdt_start - 1
+    dd gdt_start
+
+
+; ============================================================
+; 32-BIT PROTECTED MODE ENTRY
+; ============================================================
+
+[BITS 32]
+
+protected_mode_entry:
+
+    ; Load data segment selectors
+    mov ax, DATA_SEG
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+
+    ; Initialize protected-mode stack
+    mov esp, 0x90000
+
+    ; Clear VGA text screen
+    mov edi, 0xB8000
+    mov ecx, 80 * 25
+    mov ax, 0x0F20
+    rep stosw
+
+    ; Display protected-mode message
+    mov esi, protected_mode_message
+    mov edi, 0xB8000
+    mov ah, 0x0F
+
+.print:
+
+    lodsb
+    test al, al
+    jz .halt
+
+    mov [edi], al
+    mov [edi + 1], ah
+    add edi, 2
+
+    jmp .print
+
+.halt:
+
+    cli
+    hlt
+    jmp .halt
 
 
 ; ============================================================
 ; MESSAGES
 ; ============================================================
 
-stage2_message:
+[BITS 16]
+
+real_mode_message:
     db 13, 10
-    db 'SIQ OS: Stage 2 loaded successfully!', 13, 10, 0
-
-a20_success_message:
-    db 'SIQ OS: A20 Gate ENABLED!', 13, 10, 0
-
-ready_message:
-    db 'SIQ OS: Ready for protected mode.', 13, 10, 0
+    db 'SIQ OS: A20 enabled. Entering Protected Mode...', 13, 10, 0
 
 a20_error:
     db 13, 10
     db 'SIQ OS: A20 verification FAILED!', 13, 10, 0
+
+[BITS 32]
+
+protected_mode_message:
+    db 'SIQ OS: 32-bit PROTECTED MODE ACTIVE!', 0
