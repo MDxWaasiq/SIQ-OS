@@ -12,17 +12,14 @@
 start:
     cli
 
-    ; Initialize segment registers
     xor ax, ax
     mov ds, ax
     mov es, ax
     mov ss, ax
     mov sp, 0x7C00
 
-    ; Save BIOS boot drive
     mov [boot_drive], dl
 
-    ; Re-enable interrupts for BIOS services
     sti
     cld
 
@@ -39,14 +36,15 @@ start:
     test cx, 1
     jz disk_error
 
-    ; Load second stage from disk
+    ; Load Stage 2: LBA 1, 32 sectors
     mov si, disk_packet
     mov dl, [boot_drive]
     mov ah, 0x42
     int 0x13
     jc disk_error
 
-    ; Transfer control to second stage
+    ; Pass the original boot drive to Stage 2
+    mov dl, [boot_drive]
     jmp 0x0000:0x8000
 
 disk_error:
@@ -70,9 +68,6 @@ disk_error:
 boot_drive:
     db 0
 
-; Disk Address Packet
-; Read 32 sectors from LBA 1 to address 0000:8000
-
 disk_packet:
     db 0x10
     db 0
@@ -84,6 +79,5 @@ disk_packet:
 error_message:
     db 'SIQ OS: Disk read error!', 0
 
-; Pad to 510 bytes and add boot signature
 times 510 - ($ - $$) db 0
 dw 0xAA55

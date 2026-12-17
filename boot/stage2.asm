@@ -1,32 +1,51 @@
 
 ; ============================================================
 ; SIQ OS - Stage 2 Bootloader
-; Day 3: GDT and 32-bit Protected Mode
-; Architecture: x86
-; Load Address: 0x8000
+; BIOS -> Kernel Loader -> Protected Mode -> Long Mode
+; Load address: 0x8000
 ; ============================================================
 
 [BITS 16]
 [ORG 0x8000]
 
-CODE_SEG equ 0x08
-DATA_SEG equ 0x10
+CODE32 equ 0x08
+DATA32 equ 0x10
+CODE64 equ 0x18
+
+KERNEL_LOAD equ 0x10000
+KERNEL_LBA  equ 33
 
 stage2_start:
 
-    ; Initialize real-mode environment
     cli
+
     xor ax, ax
     mov ds, ax
     mov es, ax
     mov ss, ax
     mov sp, 0x7C00
 
+    ; Preserve BIOS boot drive
+    mov [boot_drive], dl
+
     sti
     cld
 
     ; --------------------------------------------------------
-    ; STEP 1: Enable A20
+    ; STEP 1: Load kernel from disk
+    ; --------------------------------------------------------
+
+    mov si, kernel_dap
+    mov dl, [boot_drive]
+    mov ah, 0x42
+    int 0x13
+    jc kernel_load_error
+
+    mov si, kernel_loaded_message
+    call print_string
+
+    ; --------------------------------------------------------
+    ; STEP 2: Enable A20
     ; --------------------------------------------------------
 
     in al, 0x92
@@ -34,8 +53,8 @@ stage2_start:
     and al, 11111110b
     out 0x92, al
 
-    ; Verify A20
     call test_a20
+
     cmp al, 1
     je a20_ok
 
@@ -46,34 +65,47 @@ stage2_start:
 a20_ok:
 
     ; --------------------------------------------------------
-    ; STEP 2: Display real-mode message
-    ; --------------------------------------------------------
-
-    mov si, real_mode_message
-    call print_string
-
-    ; --------------------------------------------------------
-    ; STEP 3: Load Global Descriptor Table
+    ; STEP 3: Load GDT
     ; --------------------------------------------------------
 
     cli
     lgdt [gdt_descriptor]
 
     ; --------------------------------------------------------
-    ; STEP 4: Enable Protected Mode
+    ; STEP 4: Enter 32-bit Protected Mode
     ; --------------------------------------------------------
 
     mov eax, cr0
     or eax, 1
     mov cr0, eax
 
-    ; Far jump: reload CS and enter 32-bit code
-    jmp CODE_SEG:protected_mode_entry
+    jmp CODE32:protected_mode_entry
 
 
 ; ============================================================
-; A20 VERIFICATION
-; Returns AL = 1 if enabled, AL = 0 if disabled
+; REAL MODE PRINT FUNCTION
+; DS:SI = string
+; ============================================================
+
+print_string:
+
+    lodsb
+    test al, al
+    jz .done
+
+    mov ah, 0x0E
+    mov bx, 0x0007
+    int 0x10
+
+    jmp print_string
+
+.done:
+    ret
+
+
+; ============================================================
+; A20 TEST
+; Returns AL = 1 if enabled, otherwise 0
 ; ============================================================
 
 test_a20:
@@ -103,7 +135,7 @@ test_a20:
     cmp byte [si], 0x00
     jne .disabled
 
-    ; Restore memory
+    ; Restore original memory
     mov [es:di], bh
     mov [si], bl
 
@@ -117,7 +149,6 @@ test_a20:
 
 .disabled:
 
-    ; Restore memory
     mov [es:di], bh
     mov [si], bl
 
@@ -131,29 +162,15 @@ test_a20:
 
 
 ; ============================================================
-; REAL-MODE PRINT FUNCTION
-; DS:SI = string address
+; REAL MODE ERROR HANDLER
 ; ============================================================
 
-print_string:
+kernel_load_error:
 
-    lodsb
-    test al, al
-    jz .done
+    mov si, kernel_error
+    call print_string
+    jmp halt_real
 
-    mov ah, 0x0E
-    mov bx, 0x0007
-    int 0x10
-
-    jmp print_string
-
-.done:
-    ret
-
-
-; ============================================================
-; REAL-MODE HALT
-; ============================================================
 
 halt_real:
 
@@ -163,15 +180,33 @@ halt_real:
 
 
 ; ============================================================
-; GLOBAL DESCRIPTOR TABLE
+; DISK ADDRESS PACKET
+; Read 1 sector from LBA 33 into 1000:0000
+; Physical destination = 0x10000
+; ============================================================
+
+boot_drive:
+    db 0
+
+kernel_dap:
+    db 0x10
+    db 0
+    dw 1
+    dw 0x0000
+    dw 0x1000
+    dq KERNEL_LBA
+
+
+; ============================================================
+; GDT
 ; ============================================================
 
 gdt_start:
 
     ; Null descriptor
-    dq 0x0000000000000000
+    dq 0
 
-    ; 32-bit Code Segment
+    ; 32-bit code
     dw 0xFFFF
     dw 0x0000
     db 0x00
@@ -179,7 +214,7 @@ gdt_start:
     db 11001111b
     db 0x00
 
-    ; 32-bit Data Segment
+    ; Data segment
     dw 0xFFFF
     dw 0x0000
     db 0x00
@@ -187,83 +222,149 @@ gdt_start:
     db 11001111b
     db 0x00
 
+    ; 64-bit code
+    dw 0xFFFF
+    dw 0x0000
+    db 0x00
+    db 10011010b
+    db 10101111b
+    db 0x00
+
 gdt_end:
 
-
-; ============================================================
-; GDT DESCRIPTOR
-; ============================================================
-
 gdt_descriptor:
-
     dw gdt_end - gdt_start - 1
     dd gdt_start
 
 
 ; ============================================================
-; 32-BIT PROTECTED MODE ENTRY
+; 32-BIT PROTECTED MODE
 ; ============================================================
 
 [BITS 32]
 
 protected_mode_entry:
 
-    ; Load data segment selectors
-    mov ax, DATA_SEG
+    mov ax, DATA32
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
     mov ss, ax
 
-    ; Initialize protected-mode stack
     mov esp, 0x90000
 
-    ; Clear VGA text screen
-    mov edi, 0xB8000
-    mov ecx, 80 * 25
-    mov ax, 0x0F20
-    rep stosw
+    ; --------------------------------------------------------
+    ; STEP 5: Create page tables
+    ; --------------------------------------------------------
 
-    ; Display protected-mode message
-    mov esi, protected_mode_message
-    mov edi, 0xB8000
-    mov ah, 0x0F
+    ; Clear memory from 0x1000 to 0x3FFF
+    mov edi, 0x1000
+    mov ecx, 3072
+    xor eax, eax
+    rep stosd
 
-.print:
+    ; PML4[0] -> PDPT at 0x2000
+    mov dword [0x1000], 0x2003
 
-    lodsb
-    test al, al
-    jz .halt
+    ; PDPT[0] -> Page Directory at 0x3000
+    mov dword [0x2000], 0x3003
 
-    mov [edi], al
-    mov [edi + 1], ah
-    add edi, 2
+    ; PDE[0] -> Map first 2 MB
+    ; Present + Writable + 2 MB page
+    mov dword [0x3000], 0x83
 
-    jmp .print
+    ; --------------------------------------------------------
+    ; STEP 6: Enable PAE
+    ; --------------------------------------------------------
 
-.halt:
+    mov eax, cr4
+    or eax, 1 << 5
+    mov cr4, eax
 
-    cli
-    hlt
-    jmp .halt
+    ; Load PML4 address
+    mov eax, 0x1000
+    mov cr3, eax
+
+    ; --------------------------------------------------------
+    ; STEP 7: Enable Long Mode
+    ; --------------------------------------------------------
+
+    mov ecx, 0xC0000080
+    rdmsr
+
+    or eax, 1 << 8
+    wrmsr
+
+    ; --------------------------------------------------------
+    ; STEP 8: Enable paging
+    ; --------------------------------------------------------
+
+    mov eax, cr0
+    or eax, 1 << 31
+    mov cr0, eax
+
+    ; Far jump into 64-bit code
+    jmp CODE64:long_mode_entry
 
 
 ; ============================================================
-; MESSAGES
+; 64-BIT LONG MODE
+; ============================================================
+
+[BITS 64]
+
+long_mode_entry:
+
+    ; Initialize data segments
+    mov ax, DATA32
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+
+    ; Initialize stack
+    mov rsp, 0x90000
+
+    ; --------------------------------------------------------
+    ; STEP 9: Clear VGA screen
+    ; --------------------------------------------------------
+
+    mov rdi, 0xB8000
+    mov rcx, 2000
+    mov ax, 0x0F20
+    rep stosw
+
+    ; --------------------------------------------------------
+    ; STEP 10: Execute C kernel
+    ; --------------------------------------------------------
+
+    mov rax, KERNEL_LOAD
+    call rax
+
+    ; Kernel should never return
+    cli
+
+.halt64:
+    hlt
+    jmp .halt64
+
+
+; ============================================================
+; REAL MODE MESSAGES
 ; ============================================================
 
 [BITS 16]
 
-real_mode_message:
+kernel_loaded_message:
     db 13, 10
-    db 'SIQ OS: A20 enabled. Entering Protected Mode...', 13, 10, 0
+    db 'SIQ OS: Kernel loaded into memory!', 13, 10, 0
+
+kernel_error:
+    db 13, 10
+    db 'SIQ OS: Kernel disk loading FAILED!', 13, 10, 0
 
 a20_error:
     db 13, 10
     db 'SIQ OS: A20 verification FAILED!', 13, 10, 0
-
-[BITS 32]
-
-protected_mode_message:
-    db 'SIQ OS: 32-bit PROTECTED MODE ACTIVE!', 0
