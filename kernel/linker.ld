@@ -1,7 +1,6 @@
 
 /* =========================================================
-   SIQ OS - Kernel Linker Script
-   Architecture: x86_64
+   SIQ OS - 64-bit Kernel Linker Script
    Kernel Load Address: 0x10000
    ========================================================= */
 
@@ -13,8 +12,10 @@ SECTIONS
 {
     . = 0x10000;
 
+    /* Kernel entry MUST be first */
     .text ALIGN(16) :
     {
+        KEEP(*(.text.kernel_main))
         *(.text)
         *(.text.*)
     }
@@ -36,5 +37,12 @@ SECTIONS
         *(COMMON)
         *(.bss)
         *(.bss.*)
+    }
+
+    /DISCARD/ :
+    {
+        *(.comment)
+        *(.note*)
+        *(.eh_frame*)
     }
 }

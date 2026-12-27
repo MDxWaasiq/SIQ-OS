@@ -180,9 +180,9 @@ halt_real:
 
 
 ; ============================================================
-; DISK ADDRESS PACKET
-; Read 1 sector from LBA 33 into 1000:0000
+; Read 8 sectors from LBA 33 into 1000:0000
 ; Physical destination = 0x10000
+; Maximum kernel binary size = 4096 bytes
 ; ============================================================
 
 boot_drive:
@@ -191,7 +191,7 @@ boot_drive:
 kernel_dap:
     db 0x10
     db 0
-    dw 1
+    dw 8
     dw 0x0000
     dw 0x1000
     dq KERNEL_LBA
