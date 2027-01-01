@@ -58,6 +58,19 @@ void breakpoint_handler(void)
     }
 }
 
+void divide_error_handler(void)
+{
+    vga_print("SIQ OS - KERNEL EXCEPTION", 3, 0x4F);
+    vga_print("EXCEPTION 0: DIVISION BY ZERO", 4, 0x4F);
+    vga_print("CPU EXCEPTION SUCCESSFULLY CAUGHT", 5, 0x2F);
+    vga_print("SYSTEM HALTED SAFELY", 6, 0x0F);
+
+    for (;;)
+    {
+        __asm__ volatile ("cli; hlt");
+    }
+}
+
 /* Main kernel entry */
 __attribute__((section(".text.kernel_main")))
 void kernel_main(void)
@@ -77,14 +90,22 @@ void kernel_main(void)
     /* Initialize our first IDT */
     idt_init();
 
+    /* Trigger CPU exception number 0: Divide Error */
     vga_print(
-        "Triggering breakpoint exception...",
+        "Testing divide-by-zero exception...",
         2,
-        0x0E
+        0x0F
     );
 
-    /* Trigger CPU exception number 3 */
-    __asm__ volatile ("int3");
+    __asm__ volatile(
+        "xor %%rdx, %%rdx\n\t"
+        "mov $100, %%rax\n\t"
+        "xor %%rcx, %%rcx\n\t"
+        "div %%rcx"
+        :
+        :
+        : "rax", "rcx", "rdx"
+    );
 
     /* This should not execute in today's test */
     vga_print(

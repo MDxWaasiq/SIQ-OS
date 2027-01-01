@@ -36,6 +36,7 @@ static struct idt_pointer idtr;
 
 /* Implemented in interrupts.asm */
 extern void isr_breakpoint(void);
+extern void isr_divide_error(void);
 
 /* Create an interrupt gate */
 static void idt_set_gate(
@@ -67,6 +68,9 @@ void idt_init(void)
     {
         idt[i] = (struct idt_entry){0};
     }
+
+    /* Register division error exception */
+    idt_set_gate(0, (uint64_t)isr_divide_error);
 
     /* Register breakpoint exception */
     idt_set_gate(3, (uint64_t)isr_breakpoint);
