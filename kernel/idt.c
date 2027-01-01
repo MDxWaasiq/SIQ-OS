@@ -34,17 +34,22 @@ struct idt_pointer
 static struct idt_entry idt[IDT_ENTRIES];
 static struct idt_pointer idtr;
 
-/* Implemented in interrupts.asm */
-extern void isr_breakpoint(void);
+/* Exception handlers implemented in interrupts.asm */
 extern void isr_divide_error(void);
+extern void isr_breakpoint(void);
+extern void isr_invalid_opcode(void);
+extern void isr_general_protection(void);
+extern void isr_page_fault(void);
 
-/* Create an interrupt gate */
+/* Configure an IDT interrupt gate */
 static void idt_set_gate(
     uint8_t vector,
     uint64_t handler
 )
 {
-    idt[vector].offset_low = handler & 0xFFFF;
+    idt[vector].offset_low =
+        handler & 0xFFFF;
+
     idt[vector].selector = CODE64_SELECTOR;
     idt[vector].ist = 0;
 
@@ -63,18 +68,20 @@ static void idt_set_gate(
 /* Initialize and load the IDT */
 void idt_init(void)
 {
-    /* Explicitly clear all 256 entries */
+    /* Clear all 256 entries */
     for (int i = 0; i < IDT_ENTRIES; i++)
     {
         idt[i] = (struct idt_entry){0};
     }
 
-    /* Register division error exception */
+    /* Register CPU exceptions */
     idt_set_gate(0, (uint64_t)isr_divide_error);
-
-    /* Register breakpoint exception */
     idt_set_gate(3, (uint64_t)isr_breakpoint);
+    idt_set_gate(6, (uint64_t)isr_invalid_opcode);
+    idt_set_gate(13, (uint64_t)isr_general_protection);
+    idt_set_gate(14, (uint64_t)isr_page_fault);
 
+    /* Configure IDTR */
     idtr.limit = sizeof(idt) - 1;
     idtr.base = (uint64_t)idt;
 

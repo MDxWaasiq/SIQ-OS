@@ -1,11 +1,12 @@
 
 /* =========================================================
-   SIQ OS - 64-bit C Kernel
-   Milestone: First IDT and Exception Handler
+   SIQ OS - 64-bit Kernel
+   Milestone: Common CPU Exception Framework
+   Test: Breakpoint Exception (#BP)
    ========================================================= */
 
-typedef unsigned char uint8_t;
-typedef unsigned short uint16_t;
+#include <stdint.h>
+#include "interrupts.h"
 
 #define VGA_WIDTH 80
 
@@ -31,25 +32,150 @@ void vga_print(
     }
 }
 
-/* Breakpoint exception handler */
-void breakpoint_handler(void)
+/* Display a 64-bit hexadecimal value */
+void vga_print_hex(
+    const char *label,
+    uint64_t value,
+    int row,
+    uint8_t color
+)
+{
+    volatile uint16_t *video =
+        (volatile uint16_t *)0xB8000;
+
+    int position = row * VGA_WIDTH;
+    int i = 0;
+
+    const char hex[] = "0123456789ABCDEF";
+
+    /* Print label */
+    while (label[i] != '\0')
+    {
+        video[position + i] =
+            ((uint16_t)color << 8) | (uint8_t)label[i];
+        i++;
+    }
+
+    /* Print hexadecimal prefix */
+    video[position + i++] =
+        ((uint16_t)color << 8) | '0';
+
+    video[position + i++] =
+        ((uint16_t)color << 8) | 'x';
+
+    /* Print 16 hexadecimal digits */
+    for (int shift = 60; shift >= 0; shift -= 4)
+    {
+        video[position + i++] =
+            ((uint16_t)color << 8) |
+            hex[(value >> shift) & 0xF];
+    }
+}
+
+/* Get the CPU exception name */
+static const char *exception_name(uint64_t vector)
+{
+    switch (vector)
+    {
+        case 0:
+            return "DIVIDE ERROR";
+
+        case 3:
+            return "BREAKPOINT";
+
+        case 6:
+            return "INVALID OPCODE";
+
+        case 13:
+            return "GENERAL PROTECTION FAULT";
+
+        case 14:
+            return "PAGE FAULT";
+
+        default:
+            return "UNKNOWN CPU EXCEPTION";
+    }
+}
+
+/* Read the CR2 register */
+static uint64_t read_cr2(void)
+{
+    uint64_t address;
+
+    __asm__ volatile (
+        "mov %%cr2, %0"
+        : "=r"(address)
+    );
+
+    return address;
+}
+
+/* =========================================================
+   COMMON CPU EXCEPTION DISPATCHER
+   ========================================================= */
+
+__attribute__((noreturn))
+void exception_dispatch(exception_frame_t *frame)
 {
     vga_print(
-        "SIQ OS: BREAKPOINT EXCEPTION HANDLED!",
-        3,
-        0x0A
+        "SIQ OS - KERNEL PANIC",
+        0,
+        0x4F
     );
 
     vga_print(
-        "CPU exception successfully caught.",
+        "CPU EXCEPTION DETECTED",
+        2,
+        0x0C
+    );
+
+    vga_print(
+        "EXCEPTION:",
         4,
-        0x07
+        0x0F
     );
 
     vga_print(
-        "System halted intentionally.",
+        exception_name(frame->vector),
+        4,
+        0x0E
+    );
+
+    vga_print_hex(
+        "VECTOR: ",
+        frame->vector,
         5,
-        0x08
+        0x0F
+    );
+
+    vga_print_hex(
+        "ERROR CODE: ",
+        frame->error_code,
+        6,
+        0x0F
+    );
+
+    vga_print_hex(
+        "RIP: ",
+        frame->rip,
+        7,
+        0x0F
+    );
+
+    if (frame->vector == 14)
+    {
+        vga_print_hex(
+            "CR2: ",
+            read_cr2(),
+            8,
+            0x0E
+        );
+    }
+
+    vga_print(
+        "SYSTEM HALTED SAFELY",
+        10,
+        0x4F
     );
 
     for (;;)
@@ -58,20 +184,10 @@ void breakpoint_handler(void)
     }
 }
 
-void divide_error_handler(void)
-{
-    vga_print("SIQ OS - KERNEL EXCEPTION", 3, 0x4F);
-    vga_print("EXCEPTION 0: DIVISION BY ZERO", 4, 0x4F);
-    vga_print("CPU EXCEPTION SUCCESSFULLY CAUGHT", 5, 0x2F);
-    vga_print("SYSTEM HALTED SAFELY", 6, 0x0F);
+/* =========================================================
+   KERNEL ENTRY
+   ========================================================= */
 
-    for (;;)
-    {
-        __asm__ volatile ("cli; hlt");
-    }
-}
-
-/* Main kernel entry */
 __attribute__((section(".text.kernel_main")))
 void kernel_main(void)
 {
@@ -82,38 +198,23 @@ void kernel_main(void)
     );
 
     vga_print(
-        "Initializing Interrupt Descriptor Table...",
+        "Initializing CPU exception framework...",
         1,
         0x07
     );
 
-    /* Initialize our first IDT */
     idt_init();
 
-    /* Trigger CPU exception number 0: Divide Error */
     vga_print(
-        "Testing divide-by-zero exception...",
+        "Testing Breakpoint exception...",
         2,
         0x0F
     );
 
-    __asm__ volatile(
-        "xor %%rdx, %%rdx\n\t"
-        "mov $100, %%rax\n\t"
-        "xor %%rcx, %%rcx\n\t"
-        "div %%rcx"
-        :
-        :
-        : "rax", "rcx", "rdx"
-    );
+    /* Trigger exception vector 3: Breakpoint */
+    __asm__ volatile ("int3");
 
-    /* This should not execute in today's test */
-    vga_print(
-        "ERROR: Exception handler returned unexpectedly!",
-        7,
-        0x0C
-    );
-
+    /* Execution should never reach here */
     for (;;)
     {
         __asm__ volatile ("cli; hlt");
